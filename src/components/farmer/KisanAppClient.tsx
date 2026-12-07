@@ -519,7 +519,6 @@ export default function KisanAppClient({
                         </div>
 
                         <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
-                          <span className="font-semibold text-emerald-900">गाँव का नाम: </span>
                           {v.local_names}
                         </p>
 
