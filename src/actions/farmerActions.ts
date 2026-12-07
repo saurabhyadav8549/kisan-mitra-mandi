@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { supabaseClient } from '@/lib/supabaseClient';
 import { isValidIndianPhone, normalizeIndianPhone } from '@/lib/formatters';
 import type {
   ActionResult,
@@ -31,18 +32,79 @@ function mapVariety(row: Record<string, unknown>): RiceVariety {
   };
 }
 
-export async function getActiveVarieties(): Promise<RiceVariety[]> {
-  const { data, error } = await supabaseAdmin
+export async function getActiveVarietiesWithDiagnostics(): Promise<{
+  varieties: RiceVariety[];
+  diagnosticError: string | null;
+}> {
+  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const anonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+  if (!url || !url.startsWith('https://') || !url.includes('.supabase.co')) {
+    return {
+      varieties: [],
+      diagnosticError:
+        'NEXT_PUBLIC_SUPABASE_URL galat hai (abhi value: "' +
+        (url ? url.slice(0, 35) + '...' : 'EMPTY') +
+        '"). Yeh https://xxxxx.supabase.co format mein hona chahiye.',
+    };
+  }
+
+  if (!serviceKey && !anonKey) {
+    return {
+      varieties: [],
+      diagnosticError:
+        'Vercel mein SUPABASE_SERVICE_ROLE_KEY aur NEXT_PUBLIC_SUPABASE_ANON_KEY dono missing hain.',
+    };
+  }
+
+  const primary = await supabaseAdmin
     .from('rice_varieties')
     .select('*')
     .eq('is_active', true)
     .order('sort_order', { ascending: true })
     .order('name_en', { ascending: true });
 
-  if (error || !data) {
-    return [];
+  if (!primary.error && primary.data && primary.data.length > 0) {
+    return {
+      varieties: primary.data.map((r) => mapVariety(r as Record<string, unknown>)),
+      diagnosticError: null,
+    };
   }
-  return data.map((r) => mapVariety(r as Record<string, unknown>));
+
+  const fallback = await supabaseClient
+    .from('rice_varieties')
+    .select('*')
+    .eq('is_active', true)
+    .order('sort_order', { ascending: true })
+    .order('name_en', { ascending: true });
+
+  if (!fallback.error && fallback.data && fallback.data.length > 0) {
+    return {
+      varieties: fallback.data.map((r) => mapVariety(r as Record<string, unknown>)),
+      diagnosticError: null,
+    };
+  }
+
+  const details = [
+    primary.error ? 'AdminKey: ' + primary.error.message : null,
+    fallback.error ? 'AnonKey: ' + fallback.error.message : null,
+    !primary.error && !fallback.error
+      ? 'Connected to ' + url.slice(0, 32) + '... par table mein 0 active rows mili.'
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  return {
+    varieties: [],
+    diagnosticError: details || 'Unknown Supabase error',
+  };
+}
+
+export async function getActiveVarieties(): Promise<RiceVariety[]> {
+  const res = await getActiveVarietiesWithDiagnostics();
+  return res.varieties;
 }
 
 export async function lookupFarmerByPhone(
@@ -135,7 +197,6 @@ export async function submitSellRequest(input: {
     return { ok: false, error: 'UPI पेमेंट के लिए कृपया अपनी सही UPI ID या UPI नंबर डालें।' };
   }
 
-  // 1. Fetch authoritative live rate from DB
   const { data: varietyRow, error: varietyErr } = await supabaseAdmin
     .from('rice_varieties')
     .select('*')
@@ -147,7 +208,6 @@ export async function submitSellRequest(input: {
     return { ok: false, error: 'चुनी गई चावल वैरायटी अभी उपलब्ध नहीं है।' };
   }
 
-  // 2. Upsert farmer profile (1 Mobile Number = 1 Unique Account)
   const { data: farmerRow, error: farmerErr } = await supabaseAdmin
     .from('farmers')
     .upsert(
@@ -169,7 +229,6 @@ export async function submitSellRequest(input: {
     return { ok: false, error: 'किसान प्रोफाइल सेव करने में त्रुटि आई।' };
   }
 
-  // 3. Create sell request
   const now = new Date();
   const datePart =
     String(now.getFullYear()).slice(-2) +
